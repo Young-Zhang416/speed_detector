@@ -1,4 +1,4 @@
-"""Ultralytics YOLO 车辆检测与 ByteTrack 等多目标跟踪。"""
+"""Ultralytics YOLO vehicle detection with ByteTrack (or configured) tracking."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class VehicleDetection:
-    """单帧中一辆车的检测结果。"""
+    """One vehicle detection in a single frame."""
 
     bbox_xyxy: tuple[float, float, float, float]
     class_id: int
@@ -27,7 +27,7 @@ class VehicleDetection:
 
 
 class YOLOVehicleTracker:
-    """加载 YOLO 权重，对帧执行 track，仅保留车辆类别。"""
+    """Load YOLO weights and run per-frame tracking; keep vehicle classes only."""
 
     def __init__(
         self,
@@ -45,11 +45,11 @@ class YOLOVehicleTracker:
         self.imgsz = int(imgsz)
         self.device = device
         self.tracker = str(tracker)
-        logger.info("加载 YOLO 模型: %s", self.model_path)
+        logger.info("Loading YOLO model: %s", self.model_path)
         self._model = YOLO(self.model_path)
 
     def track_frame(self, frame: np.ndarray) -> list[VehicleDetection]:
-        """对单帧 BGR 图像执行跟踪，返回车辆列表。"""
+        """Run tracking on one BGR frame; return vehicle detections."""
         kwargs: dict[str, Any] = {
             "source": frame,
             "stream": False,

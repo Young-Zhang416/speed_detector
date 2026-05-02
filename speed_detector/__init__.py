@@ -1,4 +1,4 @@
-"""Ultralytics YOLO 道路车辆检测与测速 CLI 库。"""
+"""Ultralytics YOLO road vehicle detection and speed estimation package."""
 
 from speed_detector.calibration import HomographyCalibrator
 from speed_detector.gate_speed import VirtualGateSpeedEstimator

@@ -1,4 +1,4 @@
-"""车辆速度检测命令行入口。"""
+"""CLI entry for vehicle speed estimation."""
 
 from __future__ import annotations
 
@@ -43,22 +43,22 @@ def _parse_source(raw: str) -> str | int:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="基于 Ultralytics YOLO 的车辆检测与测速（virtual_gates 门架或 calibration 单应性）。"
+        description="Ultralytics YOLO vehicle detection and speed (virtual gates or homography calibration)."
     )
-    p.add_argument("--source", type=str, default=None, help="视频路径、摄像头编号或 RTSP/HTTP 流地址")
-    p.add_argument("--model", type=str, default=None, help="YOLO 权重路径（覆盖配置）")
-    p.add_argument("--config", type=str, default=None, help="YAML 配置文件路径")
-    p.add_argument("--output-video", type=str, default=None, help="标注视频输出路径（.mp4）")
-    p.add_argument("--output-csv", type=str, default=None, help="CSV 结果路径")
+    p.add_argument("--source", type=str, default=None, help="Video path, camera index, or RTSP/HTTP URL")
+    p.add_argument("--model", type=str, default=None, help="YOLO weights path (overrides config)")
+    p.add_argument("--config", type=str, default=None, help="YAML config path")
+    p.add_argument("--output-video", type=str, default=None, help="Annotated video output (.mp4)")
+    p.add_argument("--output-csv", type=str, default=None, help="CSV output path")
     p.add_argument("--conf", type=float, default=None)
     p.add_argument("--iou", type=float, default=None)
     p.add_argument("--imgsz", type=int, default=None)
-    p.add_argument("--device", type=str, default=None, help="例如 cpu、cuda:0，留空则由 Ultralytics 自动选择")
-    p.add_argument("--tracker", type=str, default=None, help="跟踪器配置，默认 bytetrack.yaml")
-    p.add_argument("--show", action="store_true", help="实时显示窗口，按 q 退出")
-    p.add_argument("--save-video", action="store_true", help="将标注帧写入 --output-video")
-    p.add_argument("--fps", type=float, default=None, help="当无法从源读取 FPS 时手动指定")
-    p.add_argument("--log-level", type=str, default="INFO", help="日志级别 DEBUG/INFO/WARNING")
+    p.add_argument("--device", type=str, default=None, help="e.g. cpu, cuda:0; empty lets Ultralytics choose")
+    p.add_argument("--tracker", type=str, default=None, help="Tracker config, default bytetrack.yaml")
+    p.add_argument("--show", action="store_true", help="Show window; press q to quit")
+    p.add_argument("--save-video", action="store_true", help="Write annotated frames to --output-video")
+    p.add_argument("--fps", type=float, default=None, help="Override FPS when the source metadata is wrong")
+    p.add_argument("--log-level", type=str, default="INFO", help="Log level: DEBUG, INFO, WARNING")
     return p
 
 
@@ -79,18 +79,18 @@ def _resolve_speed_mode(cfg: dict[str, Any], *, has_cal: bool, gate: VirtualGate
     raw = str(cfg.get("speed_method") or "auto").strip().lower()
     if raw == "virtual_gate":
         if gate is None:
-            logger.error("speed_method=virtual_gate 但 virtual_gates 配置无效或缺失。")
+            logger.error("speed_method=virtual_gate but virtual_gates is missing or invalid.")
             sys.exit(1)
         return "virtual_gate"
     if raw == "homography":
         if not has_cal:
-            logger.error("speed_method=homography 但未提供有效 calibration。")
+            logger.error("speed_method=homography but calibration is missing or invalid.")
             sys.exit(1)
         return "homography"
     if raw == "none":
         return "none"
     if raw != "auto":
-        logger.warning("未知 speed_method=%r，按 auto 处理", raw)
+        logger.warning("Unknown speed_method=%r; treating as auto.", raw)
     if gate is not None:
         return "virtual_gate"
     if has_cal:
@@ -126,7 +126,7 @@ def _merge_config(cli: argparse.Namespace, file_cfg: dict[str, Any]) -> dict[str
 def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
     source_raw = cfg.get("source")
     if not source_raw:
-        logger.error("未指定视频源（请在配置中设置 source 或使用 --source）。")
+        logger.error("No video source: set source in config or pass --source.")
         sys.exit(1)
     source = _parse_source(str(source_raw))
 
@@ -165,13 +165,13 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
             min_window_duration_s=min_window_s,
         )
     if speed_mode == "virtual_gate":
-        logger.info("测速模式: 双虚拟线（门架），distance_m=%s", vg_merged.get("distance_m") if vg_merged else "?")
+        logger.info("Speed mode: virtual gates, distance_m=%s", vg_merged.get("distance_m") if vg_merged else "?")
     elif speed_mode == "homography":
-        logger.info("测速模式: 单应性世界坐标 + 窗口回归")
+        logger.info("Speed mode: homography world plane + windowed regression")
     else:
         logger.warning(
-            "未启用测速：无有效 virtual_gates 且无 calibration。"
-            " 请配置 virtual_gates（门架）或 calibration（单应性）。"
+            "Speed disabled: no valid virtual_gates and no calibration. "
+            "Configure virtual_gates and/or calibration."
         )
 
     video = VideoSource(source, fps_override=fps_override)
@@ -185,12 +185,12 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
     if save_video:
         if not out_video_path:
             out_video_path = "annotated.mp4"
-            logger.info("未指定 output_video，默认写入 %s", out_video_path)
+            logger.info("output_video not set; writing to %s", out_video_path)
         w, h = video.frame_size
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         writer = cv2.VideoWriter(str(out_video_path), fourcc, fps, (w, h))
         if not writer.isOpened():
-            logger.error("无法创建视频写入器: %s", out_video_path)
+            logger.error("Cannot open video writer: %s", out_video_path)
             sys.exit(1)
 
     tracker_engine = YOLOVehicleTracker(
@@ -215,8 +215,8 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
 
         frame_iter = video.read_frames()
         if tqdm_mod is not None:
-            # 总帧数未知时 tqdm 无 total，仅作节流显示
-            frame_iter = tqdm_mod(frame_iter, unit="fr", desc="处理帧")
+            # tqdm without total when frame count is unknown
+            frame_iter = tqdm_mod(frame_iter, unit="fr", desc="frames")
 
         has_speed_display = speed_mode in ("homography", "virtual_gate")
 
@@ -254,7 +254,7 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
                         elif speed_mode == "virtual_gate" and gate_estimator is not None:
                             speed_for_draw = gate_estimator.update(det.track_id, (ix, iy), ts)
                     except Exception as e:
-                        logger.debug("测速失败 track=%s: %s", det.track_id, e)
+                        logger.debug("Speed update failed track=%s: %s", det.track_id, e)
                     if speed_for_draw is not None:
                         speed_kmh = speed_for_draw
 
@@ -301,7 +301,7 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
                 cv2.imshow("speed_detector", frame)
                 key = cv2.waitKey(1) & 0xFF
                 if key == ord("q"):
-                    logger.info("用户按 q 退出。")
+                    logger.info("Quit requested (q).")
                     break
 
             if writer is not None:
@@ -316,7 +316,7 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
 
     df = pd.DataFrame(csv_rows)
     df.to_csv(out_csv_path, index=False)
-    logger.info("已写入 CSV: %s（%d 行）", out_csv_path, len(csv_rows))
+    logger.info("Wrote CSV: %s (%d rows)", out_csv_path, len(csv_rows))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -330,7 +330,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.config:
         p = Path(args.config)
         if not p.is_file():
-            logger.error("配置文件不存在: %s", p)
+            logger.error("Config file not found: %s", p)
             sys.exit(1)
         file_cfg = _load_yaml(p)
     cfg = _merge_config(args, file_cfg)

@@ -1,4 +1,4 @@
-"""双虚拟线（门架）测速：两线在图像中定义，路面实测间距 distance_m。"""
+"""Virtual gate (two-line) speed: lines in the image; on-road spacing ``distance_m`` (meters)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ Direction = Literal["1_to_2", "2_to_1", "either"]
 
 
 def line_cross_value(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
-    """有向线段 (a->b) 与点 p 的叉积；符号表示点在线的哪一侧。"""
+    """2D cross of directed segment (a->b) with point p; sign indicates which side of the line."""
     return (px - ax) * (by - ay) - (py - ay) * (bx - ax)
 
 
@@ -25,7 +25,7 @@ def discrete_sign(v: float, eps: float = 1e-6) -> int:
 
 
 def crossed_line(prev_sign: int | None, cur_sign: int) -> bool:
-    """从上一帧到本帧是否发生跨线（两侧符号翻转）。"""
+    """True if the point crossed the line between the previous frame and this one (sign flip)."""
     if prev_sign is None or prev_sign == 0 or cur_sign == 0:
         return False
     return prev_sign != cur_sign
@@ -35,7 +35,7 @@ def crossed_line(prev_sign: int | None, cur_sign: int) -> bool:
 class _GateTrackState:
     last_sign1: int | None = None
     last_sign2: int | None = None
-    # 下一条应被跨过的线编号 1 或 2；None 表示尚未开始一次门架测量
+    # Next line index (1 or 2) that must be crossed; None = no partial gate measurement yet
     pending_next_line: int | None = None
     pending_t: float | None = None
     smoothed_kmh: float | None = None
@@ -43,13 +43,14 @@ class _GateTrackState:
 
 class VirtualGateSpeedEstimator:
     """
-    用两条图像直线（各由两点定义）与路面上两线间实测距离 ``distance_m``，
-    在车辆代表点依次跨过两条线时计算区段平均速度并 EMA 平滑。
+    Two image lines (each defined by two points) and measured on-road distance ``distance_m``
+    between them. When the vehicle reference point crosses the lines in order, compute
+    segment-average speed and smooth with EMA.
 
     ``direction``:
-    - ``1_to_2``: 必须先跨 line_1 再跨 line_2；
-    - ``2_to_1``: 必须先跨 line_2 再跨 line_1；
-    - ``either``: 任意一条线先跨，再跨另一条（双向）。
+    - ``1_to_2``: must cross ``line_1`` then ``line_2``;
+    - ``2_to_1``: must cross ``line_2`` then ``line_1``;
+    - ``either``: either line first, then the other (bidirectional).
     """
 
     def __init__(
@@ -69,7 +70,7 @@ class VirtualGateSpeedEstimator:
         (self.l2x1, self.l2y1), (self.l2x2, self.l2y2) = line_2
         self.distance_m = float(distance_m)
         if self.distance_m <= 0:
-            raise ValueError("distance_m 必须大于 0。")
+            raise ValueError("distance_m must be positive.")
         self.direction: Direction = direction
         self.min_dt_s = float(min_dt_s)
         self.max_dt_s = float(max_dt_s)
@@ -93,7 +94,7 @@ class VirtualGateSpeedEstimator:
             return None
         direction_raw = d.get("direction", "1_to_2")
         if direction_raw not in ("1_to_2", "2_to_1", "either"):
-            logger.warning("virtual_gates.direction 无效 %r，使用 1_to_2", direction_raw)
+            logger.warning("Invalid virtual_gates.direction %r; using 1_to_2", direction_raw)
             direction_raw = "1_to_2"
         return cls(
             l1,
@@ -108,7 +109,7 @@ class VirtualGateSpeedEstimator:
         )
 
     def update(self, track_id: int, image_xy: tuple[float, float], timestamp_s: float) -> float | None:
-        """更新跨线状态；返回当前平滑速度 km/h（可能尚未建立）。"""
+        """Update line-crossing state; return current smoothed speed km/h (may still be None)."""
         px, py = float(image_xy[0]), float(image_xy[1])
         ts = float(timestamp_s)
         st = self._tracks.setdefault(track_id, _GateTrackState())
@@ -137,11 +138,11 @@ class VirtualGateSpeedEstimator:
 
     def _apply_measurement(self, st: _GateTrackState, dt: float) -> bool:
         if dt <= self.min_dt_s or dt >= self.max_dt_s:
-            logger.debug("门架 dt=%.3f s 超出 (%s, %s)，丢弃", dt, self.min_dt_s, self.max_dt_s)
+            logger.debug("Gate dt=%.3f s outside (%s, %s); dropped", dt, self.min_dt_s, self.max_dt_s)
             return False
         raw_kmh = (self.distance_m / dt) * 3.6
         if raw_kmh > self.max_speed_kmh:
-            logger.debug("门架速度 %.1f km/h 超过上限，丢弃", raw_kmh)
+            logger.debug("Gate speed %.1f km/h above max; dropped", raw_kmh)
             return False
         display = 0.0 if raw_kmh < self.min_speed_kmh else raw_kmh
         if st.smoothed_kmh is None:
@@ -152,7 +153,7 @@ class VirtualGateSpeedEstimator:
         return True
 
     def _finish_or_clear(self, st: _GateTrackState, dt: float) -> None:
-        """完成一次第二条线跨越：尝试写入速度并结束本轮（无论是否采纳）。"""
+        """After second line is crossed: try to record speed and end this gate cycle."""
         self._apply_measurement(st, dt)
         st.pending_next_line = None
         st.pending_t = None
@@ -166,7 +167,7 @@ class VirtualGateSpeedEstimator:
         *,
         first_line: int,
     ) -> None:
-        """先跨 first_line（1 或 2），再跨另一条。"""
+        """Ordered mode: cross ``first_line`` (1 or 2), then the other."""
         if first_line == 1:
             if crossed1:
                 st.pending_next_line = 2

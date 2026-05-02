@@ -1,18 +1,24 @@
-"""图像平面到道路平面（米）的单应性标定。
+"""Homography calibration: image plane to road plane (meters).
 
-仰角/斜视相机说明
------------------
-单应性描述的是「道路平面」到像平面的投影。只要路面近似平面、且 image_points /
-world_points_meters 是**同一平面**上真实对应的点，理论上**不要求**俯视；远近处
-的像素位移不同，但经 H 映射后的平面速度应一致。
+Oblique / non-overhead cameras
+-------------------------------
+Homography models projection between the **road plane** and the image. If the road is
+approximately planar and `image_points` / `world_points_meters` are true correspondences on
+that plane, a **bird's-eye view is not required**; near and far differ in pixel motion but
+mapped plane speeds should match for constant driving speed.
 
-若明显出现「同一辆车匀速却近大远小」，常见原因不是「缺俯视」，而是：
-1) 世界点与图像点几何不对应（未实测、示例 YAML 照抄、点不在路面上）；
-2) 代表点用 bbox 底边中心，但车辆有高度，该点对应的路面接触点随距离/姿态变化；
-3) 标定区域过大、路拱/弯道使「单平面」近似变差。
+If one vehicle at constant speed shows "faster when closer to the camera", the usual causes
+are **not** "lack of overhead view" but:
 
-改进方向：在画面上只选**落在路面上**的点并实测米制坐标；必要时做相机内参标定
-+ 路面平面估计；或改用「双虚拟线」等不依赖逐帧像素尺度的测速方式。
+1) World and image points do not match reality (not measured, copied from examples, points
+   not on the road surface);
+2) The foot point is bbox bottom-center while the vehicle has height, so the implied ground
+   contact shifts with range and pose;
+3) A single plane is a poor fit (large crown, tight curve, large slope).
+
+Improvements: pick points **on the road**, measure world coordinates; add intrinsics /
+ground-plane estimation if needed; or use **virtual gate lines** instead of per-frame pixel
+metric scale.
 """
 
 from __future__ import annotations
@@ -29,10 +35,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class HomographyCalibrator:
-    """使用至少 4 对对应点计算 H，将图像坐标映射到世界平面坐标（米）。
+    """Compute H from at least four point pairs; map image coordinates to world plane (m).
 
-    斜视时更应保证：图像点取在**车道标线/路面纹理**等真实接地点附近，世界坐标为
-    现场测量的平面坐标；勿用与画面不符的矩形「猜」世界尺度。
+    For oblique views, place image points on **lane markings / pavement** near true contact
+    points; world coordinates must be measured—do not “guess” a rectangle that does not
+    match the scene.
     """
 
     _H: np.ndarray | None = None
@@ -40,7 +47,7 @@ class HomographyCalibrator:
 
     @classmethod
     def from_config(cls, calibration: dict[str, Any] | None) -> HomographyCalibrator | None:
-        """从配置 dict 构造；缺少有效点时返回 None。"""
+        """Build from a config dict; return None if points are missing or invalid."""
         if not calibration:
             return None
         img_pts = calibration.get("image_points")
@@ -48,15 +55,15 @@ class HomographyCalibrator:
         if not img_pts or not world_pts:
             return None
         if len(img_pts) < 4 or len(world_pts) < 4:
-            logger.warning("标定需要至少 4 对点；已忽略不完整标定。")
+            logger.warning("Calibration needs at least four point pairs; ignoring incomplete calibration.")
             return None
         if len(img_pts) != len(world_pts):
-            logger.warning("image_points 与 world_points_meters 数量不一致；已忽略标定。")
+            logger.warning("image_points and world_points_meters length mismatch; ignoring calibration.")
             return None
         try:
             return cls.from_points(img_pts, world_pts)
         except ValueError as e:
-            logger.warning("标定计算失败，已忽略: %s", e)
+            logger.warning("Calibration failed and was ignored: %s", e)
             return None
 
     @classmethod
@@ -65,14 +72,14 @@ class HomographyCalibrator:
         image_points: Sequence[Sequence[float]],
         world_points_meters: Sequence[Sequence[float]],
     ) -> HomographyCalibrator:
-        """使用对应点列表计算单应矩阵。"""
+        """Compute homography from corresponding point lists."""
         ip = np.asarray(image_points, dtype=np.float32).reshape(-1, 1, 2)
         wp = np.asarray(world_points_meters, dtype=np.float32).reshape(-1, 1, 2)
         if ip.shape[0] < 4 or wp.shape[0] < 4:
-            raise ValueError("至少需要 4 对对应点才能计算单应性。")
+            raise ValueError("At least four point pairs are required for homography.")
         H, mask = cv2.findHomography(ip, wp, method=0)
         if H is None:
-            raise ValueError("cv2.findHomography 未能得到有效矩阵。")
+            raise ValueError("cv2.findHomography did not return a valid matrix.")
         inst = cls(_H=H.astype(np.float64))
         inst._image_points = ip.reshape(-1, 2)
         return inst
@@ -83,15 +90,15 @@ class HomographyCalibrator:
 
     @property
     def image_points_polygon(self) -> np.ndarray | None:
-        """用于可视化的标定多边形顶点 (N, 2)，float。"""
+        """Calibration polygon vertices (N, 2), float, for visualization."""
         if self._image_points is None:
             return None
         return self._image_points.copy()
 
     def image_to_world(self, point: tuple[float, float]) -> tuple[float, float]:
-        """将图像点 (x, y) 变换到世界平面坐标（米）。"""
+        """Map image point (x, y) to world plane coordinates (meters)."""
         if self._H is None:
-            raise RuntimeError("标定未初始化。")
+            raise RuntimeError("Calibration is not initialized.")
         x, y = float(point[0]), float(point[1])
         src = np.array([[[x, y]]], dtype=np.float64)
         dst = cv2.perspectiveTransform(src, self._H)

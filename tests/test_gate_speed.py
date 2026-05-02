@@ -1,4 +1,4 @@
-"""双虚拟线门架测速逻辑测试。"""
+"""Tests for virtual gate (two-line) speed logic."""
 
 from __future__ import annotations
 
@@ -8,14 +8,14 @@ from speed_detector.gate_speed import VirtualGateSpeedEstimator, crossed_line, d
 
 
 def test_line_cross_value_vertical() -> None:
-    """竖直线 x=0：点在左 x<0 与右 x>0 符号相反。"""
+    """Vertical line x=0: signs differ for x<0 vs x>0."""
     v_left = line_cross_value(-1.0, 50.0, 0.0, 0.0, 0.0, 100.0)
     v_right = line_cross_value(1.0, 50.0, 0.0, 0.0, 0.0, 100.0)
     assert discrete_sign(v_left) * discrete_sign(v_right) == -1
 
 
 def test_gate_1_to_2_known_speed() -> None:
-    """竖直 line1 x=0，line2 x=100，路面间距 10 m；1 s 与 3 s 跨线 -> dt=2 s -> 18 km/h。"""
+    """Vertical line1 x=0, line2 x=100, 10 m spacing; cross at t=1 and t=3 -> dt=2 -> 18 km/h."""
     line_1 = ((0.0, 0.0), (0.0, 100.0))
     line_2 = ((100.0, 0.0), (100.0, 100.0))
     est = VirtualGateSpeedEstimator(
@@ -54,9 +54,9 @@ def test_gate_either_direction() -> None:
         ema_alpha=1.0,
         min_speed_kmh=0.0,
     )
-    # 先跨 line2 再跨 line1
+    # cross line2 first, then line1
     est.update(1, (150.0, 50.0), 0.0)
-    est.update(1, (50.0, 50.0), 1.0)  # 跨 line2
-    v = est.update(1, (-5.0, 50.0), 3.0)  # 跨 line1，dt=2
+    est.update(1, (50.0, 50.0), 1.0)  # cross line2
+    v = est.update(1, (-5.0, 50.0), 3.0)  # cross line1, dt=2
     assert v is not None
     assert math.isclose(v, 18.0, rel_tol=1e-6)

@@ -1,4 +1,4 @@
-"""HomographyCalibrator 单应性映射测试。"""
+"""Tests for HomographyCalibrator image-to-world mapping."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from speed_detector.calibration import HomographyCalibrator
 
 
 def test_image_to_world_rectangle_corners() -> None:
-    """矩形图像角点映射到已知世界矩形，角点误差在数值精度内。"""
+    """Rectangle corners in image map to known world rectangle within numeric tolerance."""
     image_points = [[0, 0], [100, 0], [100, 50], [0, 50]]
     world_points = [[0, 0], [10, 0], [10, 5], [0, 5]]
     cal = HomographyCalibrator.from_points(image_points, world_points)
@@ -17,7 +17,7 @@ def test_image_to_world_rectangle_corners() -> None:
         assert np.isclose(wx, wp[0], rtol=0, atol=1e-3)
         assert np.isclose(wy, wp[1], rtol=0, atol=1e-3)
 
-    # 底边中点
+    # bottom edge midpoint
     mx, my = cal.image_to_world((50.0, 50.0))
     assert np.isclose(mx, 5.0, atol=1e-2)
     assert np.isclose(my, 5.0, atol=1e-2)

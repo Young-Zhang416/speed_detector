@@ -1,4 +1,4 @@
-"""基于世界坐标与时间戳的速度估计与平滑。"""
+"""Homography path: world-coordinate speed from timestamps with smoothing."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ class _TrackBuffer:
 
 def _window_velocity_m_s(t: np.ndarray, x: np.ndarray, y: np.ndarray) -> tuple[float, float] | None:
     """
-    对窗口内 (t,x)、(t,y) 分别做一元线性最小二乘，得到平面速度分量 (m/s)。
-    与「仅用相邻两帧」相比，对检测框抖动与单帧跳变更稳健。
+    Per-axis least-squares linear fit of (t, x) and (t, y) over the window → plane velocity (m/s).
+    More stable than two-frame finite differences under box jitter.
     """
     n = int(t.size)
     if n < 2:
@@ -43,10 +43,9 @@ def _window_velocity_m_s(t: np.ndarray, x: np.ndarray, y: np.ndarray) -> tuple[f
 
 class SpeedEstimator:
     """
-    为每个 track 保存最近 N 个世界坐标点；
-    在滑动窗口上对时间与位置做线性回归得到合速度 (km/h)，再经指数滑动平均平滑；
-    同一时间戳仅保留最后一次观测，避免 dt=0 破坏回归；
-    过滤 dt 异常、超速样本；低速显示为 0。
+    Keep the last N world samples per track; linear regression on time vs. position for speed
+    (km/h), then EMA smoothing. Duplicate timestamps keep the last sample only (avoids dt=0 in
+    regression). Drops out-of-range speeds; very low speeds display as 0.
     """
 
     def __init__(
@@ -80,8 +79,8 @@ class SpeedEstimator:
         timestamp_s: float,
     ) -> float | None:
         """
-        追加一个世界坐标采样，返回当前平滑速度 km/h；
-        若本帧无法得到有效速度（点数不足或样本被过滤），返回 None（保留上次平滑值在内部）。
+        Append one world sample; return current smoothed speed km/h.
+        Returns None when this frame does not update speed (keeps last smoothed value internally).
         """
         wx, wy = float(world_xy[0]), float(world_xy[1])
         t = float(timestamp_s)
@@ -101,7 +100,7 @@ class SpeedEstimator:
         t_arr = np.fromiter(buf.time_s, dtype=np.float64, count=len(buf.time_s))
         if float(t_arr[-1] - t_arr[0]) < self.min_window_duration_s:
             logger.debug(
-                "track %s: 窗口时长 %.4f s < min_window_duration_s，暂不更新速度",
+                "track %s: window span %.4f s < min_window_duration_s; skip speed update",
                 track_id,
                 float(t_arr[-1] - t_arr[0]),
             )
@@ -117,7 +116,7 @@ class SpeedEstimator:
         instant_kmh = speed_m_s * 3.6
 
         if instant_kmh > self.max_speed_kmh:
-            logger.debug("track %s: 回归速度 %.1f 超过上限，跳过", track_id, instant_kmh)
+            logger.debug("track %s: regression speed %.1f above max; skip", track_id, instant_kmh)
             return buf.smoothed_kmh
 
         if instant_kmh < self.min_speed_kmh:

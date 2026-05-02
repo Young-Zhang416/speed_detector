@@ -1,4 +1,4 @@
-"""检测框、标定区域与文字叠加。"""
+"""Bounding boxes, calibration overlay, and text."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ def draw_calibration_region(
     calibrator: HomographyCalibrator | None,
     color: tuple[int, int, int] = (0, 255, 255),
 ) -> None:
-    """在帧上绘制标定四边形（或多边形）。"""
+    """Draw calibration polygon on the frame."""
     if calibrator is None or not calibrator.is_valid:
         return
     poly = calibrator.image_points_polygon
@@ -35,7 +35,7 @@ def draw_vehicle_annotation(
     *,
     has_speed: bool,
 ) -> None:
-    """绘制 bbox 与标签。"""
+    """Draw bbox and label text."""
     cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 200, 0), 2)
     if track_id is None:
         line = f"{class_name}"
@@ -44,7 +44,7 @@ def draw_vehicle_annotation(
     elif has_speed:
         line = f"ID {track_id} {class_name} -- km/h"
     else:
-        line = f"ID {track_id} {class_name} (无测速)"
+        line = f"ID {track_id} {class_name} (no speed)"
     (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
     ty = max(y1 - 4, th + 4)
     cv2.rectangle(frame, (x1, ty - th - 6), (x1 + tw + 6, ty + 2), (0, 0, 0), -1)
@@ -59,7 +59,7 @@ def draw_virtual_gates(
     color1: tuple[int, int, int] = (0, 165, 255),
     color2: tuple[int, int, int] = (255, 128, 0),
 ) -> None:
-    """将两条虚拟线延长后画在整幅画面上。"""
+    """Draw both gate lines extended across the frame."""
     h, w = frame.shape[:2]
 
     def _extend(
@@ -85,7 +85,7 @@ def draw_virtual_gates(
 
 
 def draw_fallback_banner(frame: np.ndarray, text: str) -> None:
-    """在左上角绘制提示条（无标定等）。"""
+    """Draw a small banner at the top-left (status messages)."""
     cv2.rectangle(frame, (0, 0), (min(800, frame.shape[1]), 36), (0, 0, 0), -1)
     cv2.putText(
         frame,

@@ -1,16 +1,16 @@
-# 复制为 config.yaml 后按你的画面修改
+# Copy to config.yaml and edit for your scene
 model_path: yolo26n.pt
 source: test.mp4
 
-# auto：有 virtual_gates 则门架测速，否则有 calibration 则单应性；可强制 virtual_gate / homography / none
+# auto: use virtual_gates if valid, else homography if calibration exists; or force virtual_gate / homography / none
 speed_method: auto
 
-# 双虚拟线测速：两条线各由图像中两点定义；distance_m 为两条线在**行驶方向沿路面**的实测间距（米）
+# Two virtual lines (gate): each line is two image points; distance_m is measured on-road spacing (m) along travel between the lines
 virtual_gates:
   line_1: [[400, 620], [1200, 640]]
   line_2: [[380, 900], [1220, 900]]
   distance_m: 18.0
-  # 1_to_2 | 2_to_1 | either（双向时选 either）
+  # 1_to_2 | 2_to_1 | either (bidirectional)
   direction: 1_to_2
   min_dt_s: 0.25
   max_dt_s: 120.0
@@ -23,7 +23,7 @@ detect:
 device: cuda:0
 tracker: bytetrack.yaml
 
-# 可选：单应性。门架模式下仍可用于 CSV 的 world_x_m / world_y_m（若不需要可整段删除）
+# Optional homography; can still fill world_x_m / world_y_m in CSV in gate mode. Remove block if unused.
 # calibration:
 #   image_points: ...
 #   world_points_meters: ...

@@ -1,4 +1,4 @@
-"""兼容入口：等价于 `python -m speed_detector.cli`。"""
+"""Thin entrypoint; same as ``python -m speed_detector.cli``."""
 
 from speed_detector.cli import main
 
