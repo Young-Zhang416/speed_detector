@@ -1,0 +1,35 @@
+# 复制为 config.yaml 后按你的画面修改标定点
+model_path: yolo26n.pt
+source: test.mp4
+
+detect:
+  conf: 0.25
+  iou: 0.45
+  imgsz: 640
+
+# 设备：留空自动；可填 cpu、cuda:0 等
+device: cuda:0
+tracker: bytetrack.yaml
+
+calibration:
+  image_points:
+    - [100, 700]
+    - [500, 700]
+    - [900, 400]
+    - [300, 400]
+  world_points_meters:
+    - [0, 0]
+    - [3.5, 0]
+    - [3.5, 30]
+    - [0, 30]
+
+speed:
+  window_size: 10
+  min_speed_kmh: 2
+  max_speed_kmh: 180
+  ema_alpha: 0.35
+  # 窗口内首尾时间差低于此值不测速，抑制极短基线下的抖动放大（秒）
+  min_window_duration_s: 0.08
+
+output_video: out.mp4
+output_csv: speeds.csv

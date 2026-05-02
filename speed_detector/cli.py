@@ -1,0 +1,273 @@
+"""车辆速度检测命令行入口。"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pandas as pd
+import yaml
+
+from speed_detector.calibration import HomographyCalibrator
+from speed_detector.io import VideoSource
+from speed_detector.speed import SpeedEstimator
+from speed_detector.visualization import draw_calibration_region, draw_fallback_banner, draw_vehicle_annotation
+from speed_detector.yolo_tracker import YOLOVehicleTracker, VehicleDetection
+
+logger = logging.getLogger("speed_detector.cli")
+
+
+def _load_yaml(path: Path) -> dict[str, Any]:
+    with path.open("r", encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    return data if isinstance(data, dict) else {}
+
+
+def _parse_source(raw: str) -> str | int:
+    s = raw.strip()
+    if s.isdigit():
+        return int(s)
+    return s
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="基于 Ultralytics YOLO 的车辆检测与测速（需标定方可得到可信速度）。")
+    p.add_argument("--source", type=str, default=None, help="视频路径、摄像头编号或 RTSP/HTTP 流地址")
+    p.add_argument("--model", type=str, default=None, help="YOLO 权重路径（覆盖配置）")
+    p.add_argument("--config", type=str, default=None, help="YAML 配置文件路径")
+    p.add_argument("--output-video", type=str, default=None, help="标注视频输出路径（.mp4）")
+    p.add_argument("--output-csv", type=str, default=None, help="CSV 结果路径")
+    p.add_argument("--conf", type=float, default=None)
+    p.add_argument("--iou", type=float, default=None)
+    p.add_argument("--imgsz", type=int, default=None)
+    p.add_argument("--device", type=str, default=None, help="例如 cpu、cuda:0，留空则由 Ultralytics 自动选择")
+    p.add_argument("--tracker", type=str, default=None, help="跟踪器配置，默认 bytetrack.yaml")
+    p.add_argument("--show", action="store_true", help="实时显示窗口，按 q 退出")
+    p.add_argument("--save-video", action="store_true", help="将标注帧写入 --output-video")
+    p.add_argument("--fps", type=float, default=None, help="当无法从源读取 FPS 时手动指定")
+    p.add_argument("--log-level", type=str, default="INFO", help="日志级别 DEBUG/INFO/WARNING")
+    return p
+
+
+def _merge_config(cli: argparse.Namespace, file_cfg: dict[str, Any]) -> dict[str, Any]:
+    cfg: dict[str, Any] = dict(file_cfg)
+    if cli.source is not None:
+        cfg["source"] = cli.source
+    if cli.model is not None:
+        cfg["model_path"] = cli.model
+    if cli.conf is not None:
+        cfg.setdefault("detect", {})["conf"] = cli.conf
+    if cli.iou is not None:
+        cfg.setdefault("detect", {})["iou"] = cli.iou
+    if cli.imgsz is not None:
+        cfg.setdefault("detect", {})["imgsz"] = cli.imgsz
+    if cli.device is not None:
+        cfg["device"] = cli.device
+    if cli.tracker is not None:
+        cfg["tracker"] = cli.tracker
+    if cli.fps is not None:
+        cfg["fps"] = cli.fps
+    if cli.output_video is not None:
+        cfg["output_video"] = cli.output_video
+    if cli.output_csv is not None:
+        cfg["output_csv"] = cli.output_csv
+    return cfg
+
+
+def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
+    source_raw = cfg.get("source")
+    if not source_raw:
+        logger.error("未指定视频源（请在配置中设置 source 或使用 --source）。")
+        sys.exit(1)
+    source = _parse_source(str(source_raw))
+
+    model_path = cfg.get("model_path") or "yolo26n.pt"
+    detect = cfg.get("detect") or {}
+    conf = float(detect.get("conf", 0.25))
+    iou = float(detect.get("iou", 0.45))
+    imgsz = int(detect.get("imgsz", 640))
+    device = cfg.get("device")
+    tracker = cfg.get("tracker") or "bytetrack.yaml"
+    fps_override = cfg.get("fps")
+    if fps_override is not None:
+        fps_override = float(fps_override)
+
+    calib_dict = cfg.get("calibration")
+    calibrator = HomographyCalibrator.from_config(calib_dict if isinstance(calib_dict, dict) else None)
+    has_cal = calibrator is not None and calibrator.is_valid
+    if not has_cal:
+        logger.warning(
+            "未提供有效单应性标定：将仅进行检测与跟踪；CSV 中 world_* 与 speed_kmh 将为空。"
+            " 配置 calibration.image_points / world_points_meters 后可得到米制速度与可信 km/h。"
+        )
+
+    speed_cfg = cfg.get("speed") or {}
+    window_size = int(speed_cfg.get("window_size", 10))
+    min_kmh = float(speed_cfg.get("min_speed_kmh", 2))
+    max_kmh = float(speed_cfg.get("max_speed_kmh", 180))
+    ema_alpha = float(speed_cfg.get("ema_alpha", 0.35))
+    min_window_s = float(speed_cfg.get("min_window_duration_s", 0.08))
+    speed_estimator = (
+        SpeedEstimator(
+            window_size=window_size,
+            min_speed_kmh=min_kmh,
+            max_speed_kmh=max_kmh,
+            ema_alpha=ema_alpha,
+            min_window_duration_s=min_window_s,
+        )
+        if has_cal
+        else None
+    )
+
+    video = VideoSource(source, fps_override=fps_override)
+    video.open()
+    fps = video.fps
+
+    out_video_path = cfg.get("output_video")
+    out_csv_path = cfg.get("output_csv") or "speeds.csv"
+
+    writer: cv2.VideoWriter | None = None
+    if save_video:
+        if not out_video_path:
+            out_video_path = "annotated.mp4"
+            logger.info("未指定 output_video，默认写入 %s", out_video_path)
+        w, h = video.frame_size
+        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+        writer = cv2.VideoWriter(str(out_video_path), fourcc, fps, (w, h))
+        if not writer.isOpened():
+            logger.error("无法创建视频写入器: %s", out_video_path)
+            sys.exit(1)
+
+    tracker_engine = YOLOVehicleTracker(
+        model_path,
+        conf=conf,
+        iou=iou,
+        imgsz=imgsz,
+        device=device if device else None,
+        tracker=tracker,
+    )
+
+    csv_rows: list[dict[str, Any]] = []
+
+    try:
+        tqdm_mod = None
+        try:
+            from tqdm import tqdm
+
+            tqdm_mod = tqdm
+        except ImportError:
+            pass
+
+        frame_iter = video.read_frames()
+        if tqdm_mod is not None:
+            # 总帧数未知时 tqdm 无 total，仅作节流显示
+            frame_iter = tqdm_mod(frame_iter, unit="fr", desc="处理帧")
+
+        for frame_index, frame in frame_iter:
+            ts = frame_index / fps if fps > 0 else 0.0
+            if not has_cal:
+                draw_fallback_banner(frame, "NO CALIBRATION — speed N/A")
+
+            dets: list[VehicleDetection] = tracker_engine.track_frame(frame)
+
+            for det in dets:
+                x1, y1, x2, y2 = det.bbox_xyxy
+                ix = (x1 + x2) / 2.0
+                iy = y2
+                xi1, yi1, xi2, yi2 = int(x1), int(y1), int(x2), int(y2)
+
+                world_x_m: float | str = ""
+                world_y_m: float | str = ""
+                speed_kmh: float | str = ""
+                speed_for_draw: float | None = None
+
+                if det.track_id is not None and has_cal and calibrator is not None and speed_estimator is not None:
+                    try:
+                        wx, wy = calibrator.image_to_world((ix, iy))
+                        world_x_m, world_y_m = wx, wy
+                        speed_for_draw = speed_estimator.update(det.track_id, (wx, wy), ts)
+                        if speed_for_draw is not None:
+                            speed_kmh = speed_for_draw
+                    except Exception as e:
+                        logger.debug("测速失败 track=%s: %s", det.track_id, e)
+
+                draw_vehicle_annotation(
+                    frame,
+                    xi1,
+                    yi1,
+                    xi2,
+                    yi2,
+                    det.class_name,
+                    det.track_id,
+                    speed_for_draw,
+                    has_speed=has_cal,
+                )
+
+                if det.track_id is not None:
+                    csv_rows.append(
+                        {
+                            "frame_index": frame_index,
+                            "timestamp_s": ts,
+                            "track_id": det.track_id,
+                            "class_name": det.class_name,
+                            "bbox_x1": x1,
+                            "bbox_y1": y1,
+                            "bbox_x2": x2,
+                            "bbox_y2": y2,
+                            "image_x": ix,
+                            "image_y": iy,
+                            "world_x_m": world_x_m,
+                            "world_y_m": world_y_m,
+                            "speed_kmh": speed_kmh,
+                        }
+                    )
+
+            draw_calibration_region(frame, calibrator)
+
+            if show:
+                cv2.imshow("speed_detector", frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord("q"):
+                    logger.info("用户按 q 退出。")
+                    break
+
+            if writer is not None:
+                writer.write(frame)
+
+    finally:
+        video.release()
+        if writer is not None:
+            writer.release()
+        if show:
+            cv2.destroyAllWindows()
+
+    df = pd.DataFrame(csv_rows)
+    df.to_csv(out_csv_path, index=False)
+    logger.info("已写入 CSV: %s（%d 行）", out_csv_path, len(csv_rows))
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, str(args.log_level).upper(), logging.INFO),
+        format="%(levelname)s %(name)s: %(message)s",
+    )
+    file_cfg: dict[str, Any] = {}
+    if args.config:
+        p = Path(args.config)
+        if not p.is_file():
+            logger.error("配置文件不存在: %s", p)
+            sys.exit(1)
+        file_cfg = _load_yaml(p)
+    cfg = _merge_config(args, file_cfg)
+    run_pipeline(cfg, show=args.show, save_video=args.save_video)
+
+
+if __name__ == "__main__":
+    main()
