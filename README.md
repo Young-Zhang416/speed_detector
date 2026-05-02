@@ -1,6 +1,6 @@
 # 道路车辆检测与测速（Ultralytics YOLO）
 
-基于 **Ultralytics YOLO** 与 **单应性标定** 的 Python CLI：对道路监控视频或摄像头流做车辆检测与多目标跟踪，在提供标定的情况下将图像底边中心映射到道路平面（米），估计并平滑每辆车的速度（km/h），叠加可视化并导出 **MP4** 与 **CSV**。
+基于 **Ultralytics YOLO** 的 Python CLI：对道路监控视频或摄像头流做车辆检测与多目标跟踪；速度可由 **双虚拟线（门架）** 或 **单应性路面标定** 两种方式之一得到，叠加可视化并导出 **MP4** 与 **CSV**。
 
 ## 环境要求
 
@@ -29,9 +29,11 @@ cp config.example.yaml config.yaml
 - **`model_path`**：YOLO 权重路径。默认示例为 `yolo26n.pt`；若你使用的 `ultralytics` 版本不支持该文件名，请改为本机已有的权重（如 `yolov8n.pt`），仅通过配置或 `--model` 指定即可，无需改代码。
 - **`calibration.image_points`**：图像中至少 4 个点（像素），建议取道路面上可辨认的矩形四角。
 - **`calibration.world_points_meters`**：与上述点一一对应的真实平面坐标（米），需自行测量或从图纸获取。
-- **`speed`**：`window_size`（轨迹缓存长度）、`min_speed_kmh` / `max_speed_kmh`、可选 `ema_alpha`（指数平滑系数）。
+- **`speed_method`**：`auto`（默认）、`virtual_gate`、`homography`、`none`。`auto` 时：若 `virtual_gates` 有效则优先门架测速，否则若有 `calibration` 则用单应性。
+- **`virtual_gates`**（门架）：`line_1`、`line_2` 各为 `[[x,y],[x,y]]` 两点定义的无限直线在画面中的位置；`distance_m` 为两条线在**沿车道行驶方向**上的路面实测间距（米）；`direction` 为 `1_to_2`（先跨 line_1 再 line_2）、`2_to_1` 或 `either`（双向）。门架速度为通过两线区段的平均速度，对斜视透视不敏感，但需**现场量准 distance_m** 与**画对线**。
+- **`speed`**：单应性模式下 `window_size`、`min_window_duration_s` 等；门架模式下仍会读取其中的 `min_speed_kmh` / `max_speed_kmh` / `ema_alpha`（若在 `virtual_gates` 中未单独写）。
 
-未配置或配置无效的 `calibration` 时，程序仍会**检测与跟踪**，但**不会输出虚构的米制坐标与速度**；CSV 中 `world_x_m`、`world_y_m`、`speed_kmh` 为空，画面上速度显示为「无标定」类提示。
+未配置有效门架且无单应性时，程序仍会**检测与跟踪**，但**不输出虚构速度**；CSV 中 `speed_kmh` 等为空。若仅门架、无 `calibration`，则 `world_x_m` / `world_y_m` 为空；可同时保留 `calibration` 以在门架模式下仍导出世界坐标（可选）。
 
 ## 运行示例
 

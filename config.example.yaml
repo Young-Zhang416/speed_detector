@@ -1,34 +1,38 @@
-# 复制为 config.yaml 后按你的画面修改标定点
+# 复制为 config.yaml 后按你的画面修改
 model_path: yolo26n.pt
 source: test.mp4
+
+# auto：有 virtual_gates 则门架测速，否则有 calibration 则单应性；可强制 virtual_gate / homography / none
+speed_method: auto
+
+# 双虚拟线测速：两条线各由图像中两点定义；distance_m 为两条线在**行驶方向沿路面**的实测间距（米）
+virtual_gates:
+  line_1: [[400, 620], [1200, 640]]
+  line_2: [[380, 900], [1220, 900]]
+  distance_m: 18.0
+  # 1_to_2 | 2_to_1 | either（双向时选 either）
+  direction: 1_to_2
+  min_dt_s: 0.25
+  max_dt_s: 120.0
 
 detect:
   conf: 0.25
   iou: 0.45
   imgsz: 640
 
-# 设备：留空自动；可填 cpu、cuda:0 等
 device: cuda:0
 tracker: bytetrack.yaml
 
-calibration:
-  image_points:
-    - [100, 700]
-    - [500, 700]
-    - [900, 400]
-    - [300, 400]
-  world_points_meters:
-    - [0, 0]
-    - [3.5, 0]
-    - [3.5, 30]
-    - [0, 30]
+# 可选：单应性。门架模式下仍可用于 CSV 的 world_x_m / world_y_m（若不需要可整段删除）
+# calibration:
+#   image_points: ...
+#   world_points_meters: ...
 
 speed:
   window_size: 10
   min_speed_kmh: 2
   max_speed_kmh: 180
   ema_alpha: 0.35
-  # 窗口内首尾时间差低于此值不测速，抑制极短基线下的抖动放大（秒）
   min_window_duration_s: 0.08
 
 output_video: out.mp4

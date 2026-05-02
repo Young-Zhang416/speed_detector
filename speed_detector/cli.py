@@ -6,7 +6,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import cv2
 import numpy as np
@@ -14,9 +14,15 @@ import pandas as pd
 import yaml
 
 from speed_detector.calibration import HomographyCalibrator
+from speed_detector.gate_speed import VirtualGateSpeedEstimator
 from speed_detector.io import VideoSource
 from speed_detector.speed import SpeedEstimator
-from speed_detector.visualization import draw_calibration_region, draw_fallback_banner, draw_vehicle_annotation
+from speed_detector.visualization import (
+    draw_calibration_region,
+    draw_fallback_banner,
+    draw_vehicle_annotation,
+    draw_virtual_gates,
+)
 from speed_detector.yolo_tracker import YOLOVehicleTracker, VehicleDetection
 
 logger = logging.getLogger("speed_detector.cli")
@@ -36,7 +42,9 @@ def _parse_source(raw: str) -> str | int:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="基于 Ultralytics YOLO 的车辆检测与测速（需标定方可得到可信速度）。")
+    p = argparse.ArgumentParser(
+        description="基于 Ultralytics YOLO 的车辆检测与测速（virtual_gates 门架或 calibration 单应性）。"
+    )
     p.add_argument("--source", type=str, default=None, help="视频路径、摄像头编号或 RTSP/HTTP 流地址")
     p.add_argument("--model", type=str, default=None, help="YOLO 权重路径（覆盖配置）")
     p.add_argument("--config", type=str, default=None, help="YAML 配置文件路径")
@@ -52,6 +60,42 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--fps", type=float, default=None, help="当无法从源读取 FPS 时手动指定")
     p.add_argument("--log-level", type=str, default="INFO", help="日志级别 DEBUG/INFO/WARNING")
     return p
+
+
+def _merged_virtual_gate_cfg(cfg: dict[str, Any]) -> dict[str, Any] | None:
+    vg = cfg.get("virtual_gates")
+    if not isinstance(vg, dict):
+        return None
+    out: dict[str, Any] = dict(vg)
+    sp = cfg.get("speed")
+    if isinstance(sp, dict):
+        for k in ("min_speed_kmh", "max_speed_kmh", "ema_alpha"):
+            if k not in out and k in sp:
+                out[k] = sp[k]
+    return out
+
+
+def _resolve_speed_mode(cfg: dict[str, Any], *, has_cal: bool, gate: VirtualGateSpeedEstimator | None) -> Literal["none", "homography", "virtual_gate"]:
+    raw = str(cfg.get("speed_method") or "auto").strip().lower()
+    if raw == "virtual_gate":
+        if gate is None:
+            logger.error("speed_method=virtual_gate 但 virtual_gates 配置无效或缺失。")
+            sys.exit(1)
+        return "virtual_gate"
+    if raw == "homography":
+        if not has_cal:
+            logger.error("speed_method=homography 但未提供有效 calibration。")
+            sys.exit(1)
+        return "homography"
+    if raw == "none":
+        return "none"
+    if raw != "auto":
+        logger.warning("未知 speed_method=%r，按 auto 处理", raw)
+    if gate is not None:
+        return "virtual_gate"
+    if has_cal:
+        return "homography"
+    return "none"
 
 
 def _merge_config(cli: argparse.Namespace, file_cfg: dict[str, Any]) -> dict[str, Any]:
@@ -100,11 +144,10 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
     calib_dict = cfg.get("calibration")
     calibrator = HomographyCalibrator.from_config(calib_dict if isinstance(calib_dict, dict) else None)
     has_cal = calibrator is not None and calibrator.is_valid
-    if not has_cal:
-        logger.warning(
-            "未提供有效单应性标定：将仅进行检测与跟踪；CSV 中 world_* 与 speed_kmh 将为空。"
-            " 配置 calibration.image_points / world_points_meters 后可得到米制速度与可信 km/h。"
-        )
+
+    vg_merged = _merged_virtual_gate_cfg(cfg)
+    gate_estimator = VirtualGateSpeedEstimator.from_config(vg_merged)
+    speed_mode = _resolve_speed_mode(cfg, has_cal=has_cal, gate=gate_estimator)
 
     speed_cfg = cfg.get("speed") or {}
     window_size = int(speed_cfg.get("window_size", 10))
@@ -112,17 +155,24 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
     max_kmh = float(speed_cfg.get("max_speed_kmh", 180))
     ema_alpha = float(speed_cfg.get("ema_alpha", 0.35))
     min_window_s = float(speed_cfg.get("min_window_duration_s", 0.08))
-    speed_estimator = (
-        SpeedEstimator(
+    homography_speed: SpeedEstimator | None = None
+    if speed_mode == "homography" and has_cal and calibrator is not None:
+        homography_speed = SpeedEstimator(
             window_size=window_size,
             min_speed_kmh=min_kmh,
             max_speed_kmh=max_kmh,
             ema_alpha=ema_alpha,
             min_window_duration_s=min_window_s,
         )
-        if has_cal
-        else None
-    )
+    if speed_mode == "virtual_gate":
+        logger.info("测速模式: 双虚拟线（门架），distance_m=%s", vg_merged.get("distance_m") if vg_merged else "?")
+    elif speed_mode == "homography":
+        logger.info("测速模式: 单应性世界坐标 + 窗口回归")
+    else:
+        logger.warning(
+            "未启用测速：无有效 virtual_gates 且无 calibration。"
+            " 请配置 virtual_gates（门架）或 calibration（单应性）。"
+        )
 
     video = VideoSource(source, fps_override=fps_override)
     video.open()
@@ -168,10 +218,14 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
             # 总帧数未知时 tqdm 无 total，仅作节流显示
             frame_iter = tqdm_mod(frame_iter, unit="fr", desc="处理帧")
 
+        has_speed_display = speed_mode in ("homography", "virtual_gate")
+
         for frame_index, frame in frame_iter:
             ts = frame_index / fps if fps > 0 else 0.0
-            if not has_cal:
-                draw_fallback_banner(frame, "NO CALIBRATION — speed N/A")
+            if speed_mode == "none":
+                draw_fallback_banner(frame, "NO SPEED — detection + track only")
+            elif speed_mode == "virtual_gate":
+                draw_fallback_banner(frame, "VIRTUAL GATE SPEED")
 
             dets: list[VehicleDetection] = tracker_engine.track_frame(frame)
 
@@ -185,16 +239,24 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
                 world_y_m: float | str = ""
                 speed_kmh: float | str = ""
                 speed_for_draw: float | None = None
-
-                if det.track_id is not None and has_cal and calibrator is not None and speed_estimator is not None:
+                world_xy: tuple[float, float] | None = None
+                if has_cal and calibrator is not None:
                     try:
-                        wx, wy = calibrator.image_to_world((ix, iy))
-                        world_x_m, world_y_m = wx, wy
-                        speed_for_draw = speed_estimator.update(det.track_id, (wx, wy), ts)
-                        if speed_for_draw is not None:
-                            speed_kmh = speed_for_draw
+                        world_xy = calibrator.image_to_world((ix, iy))
+                        world_x_m, world_y_m = world_xy
+                    except Exception as e:
+                        logger.debug("image_to_world: %s", e)
+
+                if det.track_id is not None:
+                    try:
+                        if speed_mode == "homography" and homography_speed is not None and world_xy is not None:
+                            speed_for_draw = homography_speed.update(det.track_id, world_xy, ts)
+                        elif speed_mode == "virtual_gate" and gate_estimator is not None:
+                            speed_for_draw = gate_estimator.update(det.track_id, (ix, iy), ts)
                     except Exception as e:
                         logger.debug("测速失败 track=%s: %s", det.track_id, e)
+                    if speed_for_draw is not None:
+                        speed_kmh = speed_for_draw
 
                 draw_vehicle_annotation(
                     frame,
@@ -205,7 +267,7 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
                     det.class_name,
                     det.track_id,
                     speed_for_draw,
-                    has_speed=has_cal,
+                    has_speed=has_speed_display,
                 )
 
                 if det.track_id is not None:
@@ -228,6 +290,12 @@ def run_pipeline(cfg: dict[str, Any], *, show: bool, save_video: bool) -> None:
                     )
 
             draw_calibration_region(frame, calibrator)
+            if speed_mode == "virtual_gate" and gate_estimator is not None:
+                draw_virtual_gates(
+                    frame,
+                    ((gate_estimator.l1x1, gate_estimator.l1y1), (gate_estimator.l1x2, gate_estimator.l1y2)),
+                    ((gate_estimator.l2x1, gate_estimator.l2y1), (gate_estimator.l2x2, gate_estimator.l2y2)),
+                )
 
             if show:
                 cv2.imshow("speed_detector", frame)

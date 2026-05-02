@@ -44,11 +44,44 @@ def draw_vehicle_annotation(
     elif has_speed:
         line = f"ID {track_id} {class_name} -- km/h"
     else:
-        line = f"ID {track_id} {class_name} (无标定)"
+        line = f"ID {track_id} {class_name} (无测速)"
     (tw, th), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
     ty = max(y1 - 4, th + 4)
     cv2.rectangle(frame, (x1, ty - th - 6), (x1 + tw + 6, ty + 2), (0, 0, 0), -1)
     cv2.putText(frame, line, (x1 + 3, ty - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
+
+
+def draw_virtual_gates(
+    frame: np.ndarray,
+    line_1: tuple[tuple[float, float], tuple[float, float]],
+    line_2: tuple[tuple[float, float], tuple[float, float]],
+    *,
+    color1: tuple[int, int, int] = (0, 165, 255),
+    color2: tuple[int, int, int] = (255, 128, 0),
+) -> None:
+    """将两条虚拟线延长后画在整幅画面上。"""
+    h, w = frame.shape[:2]
+
+    def _extend(
+        p0: tuple[float, float],
+        p1: tuple[float, float],
+    ) -> tuple[tuple[int, int], tuple[int, int]]:
+        d = np.array([p1[0] - p0[0], p1[1] - p0[1]], dtype=np.float64)
+        n = float(np.linalg.norm(d))
+        if n < 1e-9:
+            i0 = (int(p0[0]), int(p0[1]))
+            return i0, i0
+        d /= n
+        span = float(max(w, h) * 3)
+        c = np.array([(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5], dtype=np.float64)
+        q0 = tuple(np.round(c - d * span).astype(int).tolist())
+        q1 = tuple(np.round(c + d * span).astype(int).tolist())
+        return q0, q1  # type: ignore[return-value]
+
+    a0, a1 = _extend(line_1[0], line_1[1])
+    b0, b1 = _extend(line_2[0], line_2[1])
+    cv2.line(frame, a0, a1, color1, 2, cv2.LINE_AA)
+    cv2.line(frame, b0, b1, color2, 2, cv2.LINE_AA)
 
 
 def draw_fallback_banner(frame: np.ndarray, text: str) -> None:
